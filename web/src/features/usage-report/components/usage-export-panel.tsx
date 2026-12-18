@@ -136,7 +136,12 @@ export function UsageExportAction(props: {
           )}
           <dt className='text-muted-foreground'>{t('Organization')}</dt>
           <dd>{props.scope.organization}</dd>
-          <dt className='text-muted-foreground'>{t('Member')}</dt>
+          <dt className='text-muted-foreground'>
+            {props.params.payer_type === 'personal' &&
+            props.params.view === 'platform'
+              ? t('Username')
+              : t('Member')}
+          </dt>
           <dd>{props.scope.member}</dd>
           <dt className='text-muted-foreground'>{t('Model')}</dt>
           <dd>{props.scope.model}</dd>

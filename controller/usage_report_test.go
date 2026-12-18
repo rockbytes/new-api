@@ -281,6 +281,23 @@ func TestUsagePayerIsolationV2(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, status)
 }
 
+func TestUsagePersonalUserFilterV2(t *testing.T) {
+	engine := setupUsageReportEndpoints(t)
+	path := fmt.Sprintf("/api/usage/v2/summary?payer_type=personal&user_id=%d", usageOrgAMember)
+	for _, role := range []int{common.RoleRootUser, common.RoleAdminUser} {
+		status, body := usageCall(t, engine, usageRootUser, role, path+"&view=platform")
+		require.Equal(t, http.StatusOK, status, "role %d: %v", role, body)
+		assert.Equal(t, "platform", usageMetaScopeView(t, body))
+		assert.Equal(t, float64(15), usageData(body)["summary"].(map[string]any)["consume_quota"])
+	}
+	for _, caller := range []int{usageOrgAAdmin, usageOrgBMember, usageNoOrgUser} {
+		for _, view := range []string{"", "&view=self", "&view=platform"} {
+			status, _ := usageCall(t, engine, caller, common.RoleCommonUser, path+view)
+			assert.Equal(t, http.StatusForbidden, status, "caller %d, view %q", caller, view)
+		}
+	}
+}
+
 func TestUsageReportAuthorizationMatrix(t *testing.T) {
 	engine := setupUsageReportEndpoints(t)
 	cases := []struct {

@@ -9,15 +9,30 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getUsageExportEstimate, getUsageSummary } from '../api'
+import {
+  createUsageExport,
+  getUsageExportEstimate,
+  getUsageModelOptions,
+  getUsageModels,
+  getUsageRecords,
+  getUsageSummary,
+  getUsageTrend,
+} from '../api'
 import { UsageReport } from '../index'
 
 const membership = vi.hoisted(() => ({
   admin: false,
   error: false,
   refetch: vi.fn(),
+}))
+
+const searchUsers = vi.hoisted(() => vi.fn())
+vi.mock(import('@/features/users/api'), async (original) => ({
+  ...(await original()),
+  searchUsers,
 }))
 
 vi.mock('../api', () => ({
@@ -32,11 +47,11 @@ vi.mock('../api', () => ({
   })),
   getUsageTrend: vi.fn(async () => ({ points: [] })),
   getUsageModels: vi.fn(async () => ({ models: [] })),
-  getUsageRankings: vi.fn(async () => ({ rank_by: '', rows: [] })),
+  getUsageRankings: vi.fn(async () => ({ rank_by: 'user', rows: [] })),
   getUsageRecords: vi.fn(async () => ({
     meta: { scope: { view: 'self' } },
     items: [],
-    total: 0,
+    total: 15,
   })),
   getUsageModelOptions: vi.fn(async () => ({ models: ['model-a'] })),
   getUsageExports: vi.fn(async () => []),
@@ -70,7 +85,169 @@ afterEach(() => {
   membership.admin = false
   membership.error = false
   useAuthStore.getState().auth.reset()
+  searchUsers.mockReset()
   vi.clearAllMocks()
+})
+
+function renderPersonalReport(role: number) {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 5, username: 'viewer', role, status: 1 })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <UsageReport />
+    </QueryClientProvider>
+  )
+  return userEvent.setup()
+}
+
+describe('personal user filter', () => {
+  it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
+    'scopes the report and export to the selected username for role %i',
+    async (role) => {
+      searchUsers.mockImplementation(async ({ keyword }) => ({
+        success: true,
+        data: {
+          items: keyword === 'ali' ? [{ id: 9, username: 'alice' }] : [],
+          total: 1,
+        },
+      }))
+      const user = renderPersonalReport(role)
+      const input = screen.getByRole('combobox', { name: 'Username' })
+      expect(input).toHaveValue('All users')
+      expect(searchUsers).not.toHaveBeenCalled()
+      expect(await screen.findByText('Ranking by member')).toBeVisible()
+      await user.click(screen.getByPlaceholderText('Search models'))
+      await user.click(await screen.findByRole('option', { name: 'model-a' }))
+      await user.click(await screen.findByRole('button', { name: 'Next' }))
+      await waitFor(() =>
+        expect(getUsageRecords).toHaveBeenLastCalledWith(
+          expect.objectContaining({ page: 2, model_name: 'model-a' })
+        )
+      )
+      const [previous] = vi.mocked(getUsageRecords).mock.lastCall ?? []
+      if (!previous) throw new Error('Expected the second page request')
+      await user.type(input, 'ali')
+      expect(await screen.findByRole('option', { name: 'alice' })).toBeVisible()
+      expect(input).toHaveAttribute('aria-expanded', 'true')
+      await user.keyboard('{ArrowDown}{Enter}')
+      expect(input).toHaveValue('alice')
+      expect(input).toHaveAttribute('aria-expanded', 'false')
+      const scope = {
+        payer_type: 'personal',
+        view: 'platform',
+        user_id: 9,
+        organization_id: undefined,
+        start_timestamp: previous.start_timestamp,
+        end_timestamp: previous.end_timestamp,
+      }
+      await waitFor(() => {
+        for (const query of [
+          getUsageSummary,
+          getUsageTrend,
+          getUsageModels,
+          getUsageModelOptions,
+        ]) {
+          expect(query).toHaveBeenLastCalledWith(expect.objectContaining(scope))
+        }
+        expect(getUsageRecords).toHaveBeenLastCalledWith(
+          expect.objectContaining({ ...scope, model_name: undefined, page: 1 })
+        )
+      })
+      expect(screen.queryByText('Ranking by member')).not.toBeInTheDocument()
+      await user.click(
+        screen.getByRole('button', { name: 'Export usage summary' })
+      )
+      expect(
+        within(screen.getByRole('alertdialog')).getByText('alice')
+      ).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Start export' }))
+      await waitFor(() =>
+        expect(createUsageExport).toHaveBeenCalledWith(
+          expect.objectContaining(scope)
+        )
+      )
+      await user.click(screen.getByRole('tab', { name: 'Organization' }))
+      expect(
+        screen.queryByRole('combobox', { name: 'Username' })
+      ).not.toBeInTheDocument()
+      expect(getUsageSummary).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          payer_type: 'organization',
+          user_id: undefined,
+        })
+      )
+      await user.click(screen.getByRole('tab', { name: 'Personal' }))
+      expect(screen.getByRole('combobox', { name: 'Username' })).toHaveValue(
+        'All users'
+      )
+    }
+  )
+
+  it('keeps the selection on empty or failed searches until explicitly cleared', async () => {
+    searchUsers.mockImplementation(async ({ keyword, p }) => {
+      if (keyword === 'error') return { success: false, message: 'failed' }
+      const items = [
+        { id: 7, username: 'bob' },
+        { id: 9, username: 'alice' },
+      ]
+      return {
+        success: true,
+        data: {
+          items: keyword ? [] : [items[p - 1]],
+          page: p,
+          page_size: 1,
+          total: keyword ? 0 : 2,
+        },
+      }
+    })
+    const user = renderPersonalReport(ROLE.ADMIN)
+    const input = screen.getByRole('combobox', { name: 'Username' })
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'More' }))
+    await user.click(await screen.findByRole('option', { name: 'alice' }))
+    await user.type(input, 'unknown')
+    expect(await screen.findByText('No matching results')).toBeVisible()
+    await user.clear(input)
+    await user.keyboard('error')
+    expect(await screen.findByText('Failed to search users')).toBeVisible()
+    await user.keyboard('{Escape}')
+    expect(input).toHaveValue('alice')
+    expect(getUsageSummary).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user_id: 9 })
+    )
+    await user.click(input)
+    await user.click(await screen.findByRole('option', { name: 'All users' }))
+    expect(input).toHaveValue('All users')
+    expect(await screen.findByText('Ranking by member')).toBeVisible()
+    expect(getUsageSummary).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user_id: undefined })
+    )
+  })
+
+  it.each([true, false])(
+    'keeps non-platform accounts on self (organization admin: %s)',
+    async (admin) => {
+      membership.admin = admin
+      renderPersonalReport(ROLE.USER)
+      await waitFor(() =>
+        expect(getUsageSummary).toHaveBeenCalledWith(
+          expect.objectContaining({
+            view: 'self',
+            payer_type: 'personal',
+            user_id: undefined,
+          })
+        )
+      )
+      expect(
+        screen.queryByRole('combobox', { name: 'Username' })
+      ).not.toBeInTheDocument()
+      expect(searchUsers).not.toHaveBeenCalled()
+    }
+  )
 })
 
 describe('payer tabs', () => {

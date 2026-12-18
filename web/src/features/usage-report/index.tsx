@@ -34,6 +34,10 @@ import {
   getUsageTrend,
 } from './api'
 import {
+  PersonalUserSelect,
+  type PersonalUser,
+} from './components/personal-user-select'
+import {
   UsageModelsTable,
   UsageRankingTable,
 } from './components/usage-breakdown-tables'
@@ -90,6 +94,9 @@ export function UsageReport() {
   } | null>(null)
   const [organizationId, setOrganizationId] = useState(0)
   const [memberId, setMemberId] = useState(0)
+  const [personalUser, setPersonalUser] = useState<PersonalUser | null>(null)
+  const canFilterUsers = payerType === 'personal' && isPlatform
+  const selectedUser = canFilterUsers ? personalUser : null
   const [modelName, setModelName] = useState('')
   const [page, setPage] = useState(1)
 
@@ -122,7 +129,8 @@ export function UsageReport() {
       payerType === 'organization' && isPlatform
         ? organizationId || undefined
         : undefined,
-    user_id: payerType === 'organization' ? memberId || undefined : undefined,
+    user_id:
+      payerType === 'organization' ? memberId || undefined : selectedUser?.id,
   }
   const params: UsageQueryParams = {
     ...scopeParams,
@@ -145,7 +153,7 @@ export function UsageReport() {
   })
   const rankingsQuery = useQuery({
     queryKey: ['usage-report', user?.id, 'rankings', params],
-    enabled: scopeReady,
+    enabled: scopeReady && !selectedUser,
     queryFn: () => getUsageRankings(params),
   })
   const modelOptionsQuery = useQuery({
@@ -208,7 +216,12 @@ export function UsageReport() {
     (member) => member.id === memberId
   )?.name
   let exportMember = t('All members')
-  if (!isPlatform && (payerType === 'personal' || !isOrganizationAdmin)) {
+  if (canFilterUsers) {
+    exportMember = selectedUser?.username ?? t('All users')
+  } else if (
+    !isPlatform &&
+    (payerType === 'personal' || !isOrganizationAdmin)
+  ) {
     exportMember = t('Only Mine')
   } else if (memberId > 0) {
     exportMember = selectedMemberName ?? String(memberId)
@@ -250,6 +263,7 @@ export function UsageReport() {
             onValueChange={(value) => {
               if (value !== 'personal' && value !== 'organization') return
               setPayerType(value)
+              setPersonalUser(null)
               setOrganizationId(0)
               setMemberId(0)
               setModelName('')
@@ -265,6 +279,17 @@ export function UsageReport() {
           </Tabs>
           <Card size='sm'>
             <CardContent className='flex flex-wrap items-center gap-3'>
+              {canFilterUsers && user && (
+                <PersonalUserSelect
+                  viewerId={user.id}
+                  value={selectedUser}
+                  onChange={(next) => {
+                    setPersonalUser(next)
+                    setModelName('')
+                    setPage(1)
+                  }}
+                />
+              )}
               {payerType === 'organization' && isPlatform && (
                 <>
                   <Combobox
@@ -426,7 +451,11 @@ export function UsageReport() {
               />
             </CardContent>
           </Card>
-          <div className='grid gap-4 lg:grid-cols-2'>
+          <div
+            className={
+              selectedUser ? 'grid gap-4' : 'grid gap-4 lg:grid-cols-2'
+            }
+          >
             <Card>
               <CardHeader>
                 <CardTitle>{t('Models')}</CardTitle>
